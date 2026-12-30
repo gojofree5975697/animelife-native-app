@@ -37,22 +37,33 @@ class AnimeHomeScreen extends StatelessWidget {
       body: StreamBuilder<QuerySnapshot>>(
         stream: stream,
         builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return Center(child: Text('Error: ${snapshot.error}'));
+          }
           if (snapshot.connectionState == ConnectionState.waiting) {
             return const Center(child: CircularProgressIndicator());
           }
           final docs = snapshot.data?.docs ?? [];
           if (docs.isEmpty) {
-            return const Center(child: Text('Firestore lo anime collection check cheyi'));
+            return const Center(
+              child: Text('Firestore lo anime collection check cheyi'),
+            );
           }
           return ListView.builder(
             itemCount: docs.length,
             itemBuilder: (context, index) {
               final data = docs[index].data();
-              final title = (data['title'] ?? data['name'] ?? 'Untitled').toString();
-              final videoUrl = (data['videoUrl'] ?? data['url'] ?? '').toString();
+              final title =
+                  (data['title'] ?? data['name'] ?? 'Untitled').toString();
+              final videoUrl =
+                  (data['videoUrl'] ?? data['url'] ?? '').toString();
               return ListTile(
                 title: Text(title),
-                subtitle: Text(videoUrl.isEmpty ? 'No video URL' : 'Tap to play (.mkv / HEVC)'),
+                subtitle: Text(
+                  videoUrl.isEmpty
+                      ? 'No video URL'
+                      : 'Tap to play (.mkv / HEVC)',
+                ),
                 trailing: const Icon(Icons.play_arrow),
                 onTap: videoUrl.isEmpty
                     ? null
@@ -60,7 +71,8 @@ class AnimeHomeScreen extends StatelessWidget {
                         Navigator.push(
                           context,
                           MaterialPageRoute(
-                            builder: (_) => NativePlayerScreen(title: title, url: videoUrl),
+                            builder: (_) =>
+                                NativePlayerScreen(title: title, url: videoUrl),
                           ),
                         );
                       },
@@ -77,7 +89,11 @@ class NativePlayerScreen extends StatefulWidget {
   final String title;
   final String url;
 
-  const NativePlayerScreen({super.key, required this.title, required this.url});
+  const NativePlayerScreen({
+    super.key,
+    required this.title,
+    required this.url,
+  });
 
   @override
   State<NativePlayerScreen> createState() => _NativePlayerScreenState();
