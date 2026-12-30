@@ -7,12 +7,19 @@ import 'package:media_kit_video/media_kit_video.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
-  await Firebase.initializeApp();
-  runApp(const AnimeLifeApp());
+  String? initError;
+  try {
+    await Firebase.initializeApp();
+  } catch (e) {
+    initError = e.toString();
+  }
+  runApp(AnimeLifeApp(initError: initError));
 }
 
 class AnimeLifeApp extends StatelessWidget {
-  const AnimeLifeApp({super.key});
+  final String? initError;
+
+  const AnimeLifeApp({super.key, this.initError});
 
   @override
   Widget build(BuildContext context) {
@@ -20,7 +27,17 @@ class AnimeLifeApp extends StatelessWidget {
       title: 'AnimeLife',
       debugShowCheckedModeBanner: false,
       theme: ThemeData.dark(useMaterial3: true),
-      home: const AnimeHomeScreen(),
+      home: initError != null
+          ? Scaffold(
+              appBar: AppBar(title: const Text('AnimeLife')),
+              body: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text('Firebase Error: $initError'),
+                ),
+              ),
+            )
+          : const AnimeHomeScreen(),
     );
   }
 }
@@ -30,16 +47,23 @@ class AnimeHomeScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final stream = FirebaseFirestore.instance.collection('anime').snapshots();
+    final stream = FirebaseFirestore.instanceFor(
+      app: Firebase.app(),
+      databaseId: 'animelife-db',
+    ).collection('episodes').snapshots();
 
     return Scaffold(
       appBar: AppBar(title: const Text('AnimeLife')),
-            body: StreamBuilder(
-              
+      body: StreamBuilder(
         stream: stream,
         builder: (context, snapshot) {
           if (snapshot.hasError) {
-            return Center(child: Text('Error: ${snapshot.error}'));
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text('Firestore Error: ${snapshot.error}'),
+              ),
+            );
           }
           if (snapshot.connectionState == ConnectionState.waiting) {
             return const Center(child: CircularProgressIndicator());
@@ -47,7 +71,7 @@ class AnimeHomeScreen extends StatelessWidget {
           final docs = snapshot.data?.docs ?? [];
           if (docs.isEmpty) {
             return const Center(
-              child: Text('Firestore lo anime collection check cheyi'),
+              child: Text('Episodes collection empty ga undi'),
             );
           }
           return ListView.builder(
@@ -55,16 +79,25 @@ class AnimeHomeScreen extends StatelessWidget {
             itemBuilder: (context, index) {
               final data = docs[index].data();
               final title =
-                  (data['title'] ?? data['name'] ?? 'Untitled').toString();
-              final videoUrl =
-                  (data['videoUrl'] ?? data['url'] ?? '').toString();
+                  (data['title'] ?? data['id'] ?? 'Untitled').toString();
+              final videoUrl = (data['videoUrl'] ?? '').toString();
+              final season = data['season'];
+              final number = data['number'];
+              final epLabel = (season != null && number != null)
+                  ? 'S$season E$number'
+                  : '';
+              final streamType =
+                  (data['streamType'] ?? '').toString().toUpperCase();
+              final parts = [
+                if (epLabel.isNotEmpty) epLabel,
+                if (streamType.isNotEmpty) streamType,
+              ];
+              final subtitleText = videoUrl.isEmpty
+                  ? 'No video URL'
+                  : (parts.isEmpty ? 'Tap to play' : parts.join(' - '));
               return ListTile(
                 title: Text(title),
-                subtitle: Text(
-                  videoUrl.isEmpty
-                      ? 'No video URL'
-                      : 'Tap to play (.mkv / HEVC)',
-                ),
+                subtitle: Text(subtitleText),
                 trailing: const Icon(Icons.play_arrow),
                 onTap: videoUrl.isEmpty
                     ? null
