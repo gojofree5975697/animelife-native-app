@@ -34,7 +34,8 @@ class AnimeHomeScreen extends StatelessWidget {
 
     return Scaffold(
       appBar: AppBar(title: const Text('AnimeLife')),
-      body: StreamBuilder<QuerySnapshot>>(
+            body: StreamBuilder(
+              
         stream: stream,
         builder: (context, snapshot) {
           if (snapshot.hasError) {
