@@ -18,14 +18,53 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
-          
-         channel: 'stable'
+          channel: 'stable'
 
       - name: Fix Android project files
         run: |
           rm -rf android
           flutter create --platforms=android --org com.animelife --project-name animelife .
-          cp google-services.json android/app/google-services.json || true
+          cp google-services.json android/app/google-services.json
+          python3 - <<'EOF'
+          import json, os, re, sys
+
+          with open('google-services.json') as f:
+              pkg = json.load(f)['client'][0]['client_info']['android_client_info']['package_name']
+          print('Package:', pkg)
+
+          s_path = 'android/settings.gradle.kts' if os.path.exists('android/settings.gradle.kts') else 'android/settings.gradle'
+          s_kts = s_path.endswith('.kts')
+          s_txt = open(s_path).read()
+          if 'com.google.gms.google-services' not in s_txt:
+              s_line = 'id("com.google.gms.google-services") version "4.4.2" apply false' if s_kts else 'id "com.google.gms.google-services" version "4.4.2" apply false'
+              new_s, n = re.subn(r'^(.*id[\(\s]+["\']com\.android\.application["\'].*)$', r'\1\n    ' + s_line, s_txt, count=1, flags=re.MULTILINE)
+              if n != 1:
+                  sys.exit('ERROR: com.android.application not found in ' + s_path)
+              open(s_path, 'w').write(new_s)
+
+          b_path = 'android/app/build.gradle.kts' if os.path.exists('android/app/build.gradle.kts') else 'android/app/build.gradle'
+          b_kts = b_path.endswith('.kts')
+          b_txt = open(b_path).read()
+          new_b, n_app = re.subn(r'(applicationId\s*=?\s*)["\'][^"\']+["\']', r'\1"' + pkg + '"', b_txt, count=1)
+          if n_app != 1:
+              sys.exit('ERROR: applicationId not found in ' + b_path)
+          if 'com.google.gms.google-services' not in new_b:
+              b_line = 'id("com.google.gms.google-services")' if b_kts else 'id "com.google.gms.google-services"'
+              new_b, n_p = re.subn(r'^(.*id[\(\s]+["\']com\.android\.application["\'][\)]*.*)$', r'\1\n    ' + b_line, new_b, count=1, flags=re.MULTILINE)
+              if n_p != 1:
+                  sys.exit('ERROR: com.android.application not found in ' + b_path)
+          open(b_path, 'w').write(new_b)
+
+          m_path = 'android/app/src/main/AndroidManifest.xml'
+          m_txt = open(m_path).read()
+          if 'android.permission.INTERNET' not in m_txt:
+              new_m, n_m = re.subn(r'(<application\b)', '<uses-permission android:name="android.permission.INTERNET"/>\n    \\1', m_txt, count=1)
+              if n_m != 1:
+                  sys.exit('ERROR: <application> not found in ' + m_path)
+              open(m_path, 'w').write(new_m)
+
+          print('All Android configs updated successfully!')
+          EOF
 
       - name: Install dependencies
         run: flutter pub get
