@@ -8,6 +8,7 @@ on:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
 
@@ -22,48 +23,62 @@ jobs:
 
       - name: Fix Android project files
         run: |
+          cp android/app/src/main/kotlin/com/animelife/app/MainActivity.kt /tmp/MainActivity.kt
           rm -rf android
           flutter create --platforms=android --org com.animelife --project-name animelife .
           cp google-services.json android/app/google-services.json
-          python3 - <<'EOF'
-          import json, os, re, sys
+          python3 - << 'EOF'
+          import glob, json, os, re
 
           with open('google-services.json') as f:
-              pkg = json.load(f)['client'][0]['client_info']['android_client_info']['package_name']
-          print('Package:', pkg)
+              data = json.load(f)
+          pkg = data['client'][0]['client_info']['android_client_info']['package_name']
+          print("Package:", pkg)
 
           s_path = 'android/settings.gradle.kts' if os.path.exists('android/settings.gradle.kts') else 'android/settings.gradle'
-          s_kts = s_path.endswith('.kts')
-          s_txt = open(s_path).read()
-          if 'com.google.gms.google-services' not in s_txt:
-              s_line = 'id("com.google.gms.google-services") version "4.4.2" apply false' if s_kts else 'id "com.google.gms.google-services" version "4.4.2" apply false'
-              new_s, n = re.subn(r'^(.*id[\(\s]+["\']com\.android\.application["\'].*)$', r'\1\n    ' + s_line, s_txt, count=1, flags=re.MULTILINE)
-              if n != 1:
-                  sys.exit('ERROR: com.android.application not found in ' + s_path)
-              open(s_path, 'w').write(new_s)
+          if os.path.exists(s_path):
+              s = open(s_path).read()
+              if 'com.google.gms.google-services' not in s:
+                  if s_path.endswith('.kts'):
+                      s = re.sub(r'(id\("com\.android\.application"[^\n]*)', r'\1\n    id("com.google.gms.google-services") version "4.4.2" apply false', s, count=1)
+                  else:
+                      s = re.sub(r'(id\s+"com\.android\.application"[^\n]*)', r'\1\n    id "com.google.gms.google-services" version "4.4.2" apply false', s, count=1)
+                  open(s_path, 'w').write(s)
 
-          b_path = 'android/app/build.gradle.kts' if os.path.exists('android/app/build.gradle.kts') else 'android/app/build.gradle'
-          b_kts = b_path.endswith('.kts')
-          b_txt = open(b_path).read()
-          new_b, n_app = re.subn(r'(applicationId\s*=?\s*)["\'][^"\']+["\']', r'\1"' + pkg + '"', b_txt, count=1)
-          if n_app != 1:
-              sys.exit('ERROR: applicationId not found in ' + b_path)
-          if 'com.google.gms.google-services' not in new_b:
-              b_line = 'id("com.google.gms.google-services")' if b_kts else 'id "com.google.gms.google-services"'
-              new_b, n_p = re.subn(r'^(.*id[\(\s]+["\']com\.android\.application["\'][\)]*.*)$', r'\1\n    ' + b_line, new_b, count=1, flags=re.MULTILINE)
-              if n_p != 1:
-                  sys.exit('ERROR: com.android.application not found in ' + b_path)
-          open(b_path, 'w').write(new_b)
+          g_path = 'android/app/build.gradle.kts' if os.path.exists('android/app/build.gradle.kts') else 'android/app/build.gradle'
+          if os.path.exists(g_path):
+              g = open(g_path).read()
+              if 'com.google.gms.google-services' not in g:
+                  if g_path.endswith('.kts'):
+                      g = re.sub(r'(id\("com\.android\.application"\))', r'\1\n    id("com.google.gms.google-services")', g, count=1)
+                  else:
+                      g = re.sub(r'(id\s+"com\.android\.application")', r'\1\n    id "com.google.gms.google-services"', g, count=1)
+              g = re.sub(r'applicationId\s*=?\s*"[^"]+"', f'applicationId = "{pkg}"' if g_path.endswith('.kts') else f'applicationId "{pkg}"', g)
+              open(g_path, 'w').write(g)
 
           m_path = 'android/app/src/main/AndroidManifest.xml'
-          m_txt = open(m_path).read()
-          if 'android.permission.INTERNET' not in m_txt:
-              new_m, n_m = re.subn(r'(<application\b)', '<uses-permission android:name="android.permission.INTERNET"/>\n    \\1', m_txt, count=1)
-              if n_m != 1:
-                  sys.exit('ERROR: <application> not found in ' + m_path)
-              open(m_path, 'w').write(new_m)
+          if os.path.exists(m_path):
+              m = open(m_path).read()
+              if 'android.permission.INTERNET' not in m:
+                  m = m.replace('<application', '<uses-permission android:name="android.permission.INTERNET"/>\n    <application', 1)
+              m = re.sub(r'android:label="[^"]+"', 'android:label="AnimeLife"', m, count=1)
+              open(m_path, 'w').write(m)
 
-          print('All Android configs updated successfully!')
+          targets = glob.glob('android/app/src/main/kotlin/**/MainActivity.kt', recursive=True)
+          if not targets:
+              raise RuntimeError("Generated MainActivity.kt not found")
+          if not os.path.exists('/tmp/MainActivity.kt'):
+              raise RuntimeError("Backed-up MainActivity.kt not found")
+          target_path = targets[0]
+          gen_code = open(target_path).read()
+          pkg_match = re.search(r'^package\s+[\w.]+', gen_code, flags=re.MULTILINE)
+          custom_code = open('/tmp/MainActivity.kt').read()
+          if pkg_match:
+              custom_code = re.sub(r'^package\s+[\w.]+', pkg_match.group(0), custom_code, count=1, flags=re.MULTILINE)
+              print("Matched package:", pkg_match.group(0))
+          open(target_path, 'w').write(custom_code)
+          print("Restored MainActivity.kt ->", target_path)
+          print("All Android configs updated successfully")
           EOF
 
       - name: Install dependencies
@@ -77,3 +92,4 @@ jobs:
         with:
           name: animelife-release-apk
           path: build/app/outputs/flutter-apk/app-release.apk
+# END BUILD YML
