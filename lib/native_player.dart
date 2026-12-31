@@ -42,21 +42,25 @@ class NativePlayerScreen extends StatefulWidget {
 
 class _NativePlayerScreenState extends State<NativePlayerScreen> {
   static const _speeds = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+  static const _decLabels = {'auto-safe': 'HW+', 'mediacodec': 'HW', 'no': 'SW'};
   late final Player _player;
   late final VideoController _vc;
   StreamSubscription<bool>? _sPlay, _sBufing;
   StreamSubscription<Duration>? _sPos, _sDur, _sBuf;
   StreamSubscription<double>? _sRate;
   StreamSubscription<String>? _sErr;
+  StreamSubscription<PlayerLog>? _sLog;
   StreamSubscription<Tracks>? _sTrks;
   StreamSubscription<Track>? _sTrk;
   Timer? _hide;
   late String _url;
   Duration? _pendingSeek;
-  bool _closing = false, _playing = true, _buffering = true, _drag = false, _ctrl = true;
+  bool _closing = false, _playing = true, _buffering = true, _drag = false, _ctrl = true, _autoSwTried = false;
+  String _decMode = 'auto-safe';
   double _dragMs = 0, _rate = 1.0;
-  Duration _pos = Duration.zero, _dur = Duration.zero, _buf = Duration.zero;
+  Duration _pos = Duration.zero, _dur = Duration.zero, _buf = Duration.zero, _errPos = Duration.zero;
   String? _err, _extSubUrl;
+  final List<String> _logs = [];
   BoxFit _fit = BoxFit.contain;
   List<AudioTrack> _aTracks = const [];
   List<SubtitleTrack> _subTracks = const [];
@@ -69,10 +73,18 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     SystemChrome.setPreferredOrientations([DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]);
     _url = widget.data.url;
-    _player = Player();
+    _player = Player(configuration: const PlayerConfiguration(logLevel: MPVLogLevel.warn));
     _vc = VideoController(_player);
     _sPlay = _player.stream.playing.listen((v) { if (!mounted) return; setState(() => _playing = v); if (v) _armHide(); else _hide?.cancel(); });
-    _sPos = _player.stream.position.listen((v) { if (mounted && !_drag) setState(() => _pos = v); });
+    _sPos = _player.stream.position.listen((v) {
+      if (!mounted || _drag) return;
+      bool clear = false;
+      if (_err != null && _playing) {
+        if (v < _errPos) { _errPos = v; } else if ((v - _errPos).inMilliseconds >= 1000) { clear = true; }
+      }
+      setState(() { _pos = v; if (clear) _err = null; });
+      if (clear) _armHide();
+    });
     _sDur = _player.stream.duration.listen((v) {
       if (!mounted) return;
       setState(() => _dur = v);
@@ -81,7 +93,25 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
     _sBuf = _player.stream.buffer.listen((v) { if (mounted) setState(() => _buf = v); });
     _sBufing = _player.stream.buffering.listen((v) { if (mounted) setState(() => _buffering = v); });
     _sRate = _player.stream.rate.listen((v) { if (mounted) setState(() => _rate = v); });
-    _sErr = _player.stream.error.listen((m) { if (mounted) setState(() { _err = m; _buffering = false; _ctrl = true; }); });
+    _sLog = _player.stream.log.listen((l) {
+      final lv = l.level.toLowerCase();
+      if (lv != 'error' && lv != 'fatal' && lv != 'warn') return;
+      final msg = '[${l.prefix}] ${l.text.trim()}';
+      final cut = msg.length > 120 ? msg.substring(0, 120) : msg;
+      if (_logs.isNotEmpty && _logs.last == cut) return;
+      _logs.add(cut);
+      if (_logs.length > 3) _logs.removeAt(0);
+      if (mounted && _err != null) setState(() {});
+    });
+    _sErr = _player.stream.error.listen((m) {
+      if (!mounted) return;
+      if (m.toLowerCase().contains('codec') && _decMode != 'no' && !_autoSwTried) {
+        _autoSwTried = true;
+        _setDec('no', startAt: _pos > const Duration(seconds: 2) ? _pos : _pendingSeek);
+        return;
+      }
+      setState(() { _err = m; _errPos = _pos; _buffering = false; _ctrl = true; });
+    });
     _sTrks = _player.stream.tracks.listen((t) {
       if (!mounted) return;
       setState(() {
@@ -90,7 +120,7 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
       });
     });
     _sTrk = _player.stream.track.listen((t) { if (mounted) setState(() { _aCur = t.audio; _subCur = t.subtitle; }); });
-    _open(_url, startAt: widget.data.startSeconds > 0 ? Duration(seconds: widget.data.startSeconds) : null);
+    _open(_url, startAt: widget.data.startSeconds > 0 ? Duration(seconds: widget.data.startSeconds) : null, isInit: true);
     _armHide();
   }
 
@@ -98,21 +128,36 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
   void dispose() {
     _hide?.cancel();
     _sPlay?.cancel(); _sBufing?.cancel(); _sPos?.cancel(); _sDur?.cancel();
-    _sBuf?.cancel(); _sRate?.cancel(); _sErr?.cancel(); _sTrks?.cancel(); _sTrk?.cancel();
+    _sBuf?.cancel(); _sRate?.cancel(); _sErr?.cancel(); _sLog?.cancel(); _sTrks?.cancel(); _sTrk?.cancel();
     _player.dispose();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setPreferredOrientations([]);
     super.dispose();
   }
 
-  void _open(String url, {Duration? startAt}) {
-    setState(() {
+  Future<void> _setDec(String mode, {Duration? startAt}) async {
+    if (!mounted) return;
+    setState(() { _decMode = mode; _err = null; _buffering = true; });
+    await _open(_url, startAt: startAt ?? _pos, keepLog: true);
+  }
+
+  Future<void> _open(String url, {Duration? startAt, bool keepLog = false, bool isInit = false}) async {
+    if (url != _url) _autoSwTried = false;
+    void applyState() {
       _url = url; _err = null; _buffering = true; _extSubUrl = null;
-      _pos = Duration.zero; _dur = Duration.zero; _buf = Duration.zero;
+      _pos = Duration.zero; _dur = Duration.zero; _buf = Duration.zero; _errPos = Duration.zero;
       _aTracks = const []; _subTracks = const [];
-    });
+      if (!keepLog) _logs.clear();
+    }
+    if (isInit) { applyState(); } else { setState(applyState); }
     _pendingSeek = (startAt != null && startAt > const Duration(seconds: 2)) ? startAt : null;
-    _player.open(Media(url, httpHeaders: widget.data.headers.isEmpty ? null : widget.data.headers));
+    final p = _player.platform;
+    if (p is NativePlayer) {
+      try { await p.setProperty('hwdec', _decMode); } catch (_) {}
+      try { await p.setProperty('stream-lavf-o', 'reconnect=1,reconnect_streamed=1,reconnect_delay_max=5'); } catch (_) {}
+    }
+    if (!mounted) return;
+    await _player.open(Media(url, httpHeaders: widget.data.headers.isEmpty ? null : widget.data.headers));
   }
 
   void _armHide() {
@@ -123,13 +168,15 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
 
   void _seekRel(int sec) {
     if (_dur <= Duration.zero) return;
-    final ms = (_pos.inMilliseconds + sec * 1000).clamp(0, _dur.inMilliseconds).toInt();
-    _player.seek(Duration(milliseconds: ms));
+    final t = Duration(milliseconds: (_pos.inMilliseconds + sec * 1000).clamp(0, _dur.inMilliseconds).toInt());
+    setState(() { _err = null; _errPos = t; });
+    _player.seek(t);
     _armHide();
   }
 
   void _cycleFit() { setState(() => _fit = _fit == BoxFit.contain ? BoxFit.cover : (_fit == BoxFit.cover ? BoxFit.fill : BoxFit.contain)); _armHide(); }
   String _fitLbl() => _fit == BoxFit.cover ? 'Crop' : (_fit == BoxFit.fill ? 'Stretch' : 'Fit');
+  String _decLbl() => _decLabels[_decMode] ?? 'HW+';
   String? _qLbl() { for (final q in widget.data.qualities) { if (q.url == _url) return q.label; } return null; }
   String _fmt(Duration d) { final t = d.inSeconds < 0 ? 0 : d.inSeconds; final h = t ~/ 3600, m = (t % 3600) ~/ 60, s = t % 60; return h > 0 ? '$h:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}' : '$m:${s.toString().padLeft(2, '0')}'; }
   String _spd(double r) => '${r == r.roundToDouble() ? r.toInt() : r}x';
@@ -160,6 +207,20 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
     );
     _armHide();
   }
+
+  void _decSheet() => _sheet('Decoder', [
+    for (final e in [
+      ['auto-safe', 'HW+', 'Recommended hardware decoder'],
+      ['mediacodec', 'HW', 'Direct Android hardware decoder'],
+      ['no', 'SW', 'Software decoder (fixes codec errors)'],
+    ])
+      ListTile(
+        title: Text(e[1]),
+        subtitle: Text(e[2]),
+        trailing: _decMode == e[0] ? const Icon(Icons.check, color: Color(0xFFFF8A2B)) : null,
+        onTap: () { Navigator.pop(context); if (_decMode != e[0]) _setDec(e[0]); },
+      ),
+  ]);
 
   void _audioSheet() => _sheet('Audio Track', _aTracks.isEmpty
       ? [const ListTile(title: Text('Extra audio tracks levu'))]
@@ -225,30 +286,42 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
           if (!_ctrl && _buffering && _err == null) const Center(child: CircularProgressIndicator(color: Color(0xFFFF8A2B))),
           if (_ctrl)
             Positioned.fill(child: Container(color: Colors.black45, child: SafeArea(child: Column(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-              Padding(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), child: Row(children: [
-                IconButton(icon: const Icon(Icons.arrow_back), onPressed: _close),
-                Expanded(child: Text(ql != null ? '${widget.data.title} ($ql)' : widget.data.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600))),
-                const SizedBox(width: 8),
-                _chip(Icons.aspect_ratio, _fitLbl(), _cycleFit),
-                const SizedBox(width: 6),
-                _chip(Icons.speed, _spd(_rate), _spdSheet),
-              ])),
-              if (_err != null)
-                Padding(padding: const EdgeInsets.symmetric(horizontal: 24), child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  Text('Player Error: $_err', textAlign: TextAlign.center, style: const TextStyle(fontSize: 13)),
-                  const SizedBox(height: 12),
-                  ElevatedButton.icon(onPressed: () => _open(_url, startAt: _pos), icon: const Icon(Icons.refresh), label: const Text('Retry')),
-                ]))
-              else
-                Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                  IconButton(iconSize: 36, icon: const Icon(Icons.replay_10), onPressed: () => _seekRel(-10)),
-                  const SizedBox(width: 28),
-                  _buffering
-                      ? const SizedBox(width: 56, height: 56, child: Padding(padding: EdgeInsets.all(10), child: CircularProgressIndicator(color: Color(0xFFFF8A2B))))
-                      : IconButton(iconSize: 56, color: const Color(0xFFFF8A2B), icon: Icon(_playing ? Icons.pause_circle_filled : Icons.play_circle_filled), onPressed: () { _player.playOrPause(); _armHide(); }),
-                  const SizedBox(width: 28),
-                  IconButton(iconSize: 36, icon: const Icon(Icons.forward_10), onPressed: () => _seekRel(10)),
-                ]),
+              Column(mainAxisSize: MainAxisSize.min, children: [
+                Padding(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), child: Row(children: [
+                  IconButton(icon: const Icon(Icons.arrow_back), onPressed: _close),
+                  Expanded(child: Text(ql != null ? '${widget.data.title} ($ql)' : widget.data.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600))),
+                  const SizedBox(width: 6),
+                  _chip(Icons.memory, _decLbl(), _decSheet),
+                  const SizedBox(width: 6),
+                  _chip(Icons.aspect_ratio, _fitLbl(), _cycleFit),
+                  const SizedBox(width: 6),
+                  _chip(Icons.speed, _spd(_rate), _spdSheet),
+                ])),
+                if (_err != null)
+                  Container(
+                    margin: const EdgeInsets.symmetric(horizontal: 12),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(10), border: Border.all(color: Colors.white24)),
+                    child: Row(children: [
+                      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                        Text('${_decLbl()}: $_err', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11)),
+                        if (!_playing && _logs.isNotEmpty) Text(_logs.last, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 10, color: Colors.white60)),
+                      ])),
+                      TextButton(onPressed: () => _open(_url, startAt: _pos), child: const Text('Retry')),
+                      if (_decMode != 'no') TextButton(onPressed: () => _setDec('no', startAt: _pos), child: const Text('SW')),
+                      IconButton(visualDensity: VisualDensity.compact, icon: const Icon(Icons.close, size: 16), onPressed: () { setState(() => _err = null); _armHide(); }),
+                    ]),
+                  ),
+              ]),
+              Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                IconButton(iconSize: 36, icon: const Icon(Icons.replay_10), onPressed: () => _seekRel(-10)),
+                const SizedBox(width: 28),
+                _buffering
+                    ? const SizedBox(width: 56, height: 56, child: Padding(padding: EdgeInsets.all(10), child: CircularProgressIndicator(color: Color(0xFFFF8A2B))))
+                    : IconButton(iconSize: 56, color: const Color(0xFFFF8A2B), icon: Icon(_playing ? Icons.pause_circle_filled : Icons.play_circle_filled), onPressed: () { _player.playOrPause(); _armHide(); }),
+                const SizedBox(width: 28),
+                IconButton(iconSize: 36, icon: const Icon(Icons.forward_10), onPressed: () => _seekRel(10)),
+              ]),
               Padding(padding: const EdgeInsets.fromLTRB(14, 0, 14, 8), child: Column(mainAxisSize: MainAxisSize.min, children: [
                 Row(children: [
                   Text(_fmt(posDisp), style: const TextStyle(fontSize: 12)),
@@ -259,7 +332,7 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
                     max: maxMs,
                     activeColor: const Color(0xFFFF8A2B),
                     onChanged: _dur > Duration.zero ? (v) { _hide?.cancel(); setState(() { _drag = true; _dragMs = v; }); } : null,
-                    onChangeEnd: _dur > Duration.zero ? (v) { _player.seek(Duration(milliseconds: v.round())); setState(() { _drag = false; _pos = Duration(milliseconds: v.round()); }); _armHide(); } : null,
+                    onChangeEnd: _dur > Duration.zero ? (v) { final t = Duration(milliseconds: v.round()); _player.seek(t); setState(() { _drag = false; _pos = t; _err = null; _errPos = t; }); _armHide(); } : null,
                   )),
                   Text(_fmt(_dur), style: const TextStyle(fontSize: 12)),
                 ]),
