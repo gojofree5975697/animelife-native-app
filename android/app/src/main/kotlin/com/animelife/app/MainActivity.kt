@@ -26,8 +26,8 @@ class MainActivity : FlutterActivity() {
                         }
                         when (call.method) {
                             "openExternalPlayer" -> result.success(openExternalPlayer(rawUrl))
-                            "openDownload" -> result.success(openExternalUrl(rawUrl, choose = false))
-                            else -> result.success(openExternalUrl(rawUrl, choose = true))
+                            "openDownload" -> result.success(openExternalPlayer(rawUrl, choose = false))
+                            else -> result.success(openExternalPlayer(rawUrl, choose = true))
                         }
                     }
                     "getBrightness" -> result.success(getScreenBrightness().toDouble())
@@ -90,19 +90,19 @@ class MainActivity : FlutterActivity() {
 
     private fun getScreenBrightness(): Float {
         val windowBrightness = window.attributes.screenBrightness
-        if (windowBrightness >= 0f) return windowBrightness.coerceIn(0f, 1f)
+        if (windowBrightness >= 0f) return windowBrightness.coerceIn(0.01f, 1f)
         val systemBrightness = Settings.System.getInt(
             contentResolver,
             Settings.System.SCREEN_BRIGHTNESS,
             128
         )
-        return (systemBrightness / 255f).coerceIn(0f, 1f)
+        return (systemBrightness / 255f).coerceIn(0.01f, 1f)
     }
 
-    private fun openExternalPlayer(rawUrl: String): Boolean {
+    private fun openExternalPlayer(rawUrl: String, choose: Boolean = false): Boolean {
         val lower = rawUrl.lowercase()
 
-        if (lower.startsWith("intent://")) {
+        if (lower.startsWith("intent:")) {
             try {
                 val parsed = Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME)
                 parsed.addCategory(Intent.CATEGORY_BROWSABLE)
@@ -111,68 +111,69 @@ class MainActivity : FlutterActivity() {
                 parsed.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 val fallback = parsed.getStringExtra("browser_fallback_url")
                 val dataUri = parsed.data
-                val hasHttpData = dataUri != null &&
-                    (dataUri.scheme.equals("http", ignoreCase = true) ||
-                        dataUri.scheme.equals("https", ignoreCase = true))
+                val hasHttpData = dataUri != null && (
+                    dataUri.scheme.equals("http", ignoreCase = true) ||
+                        dataUri.scheme.equals("https", ignoreCase = true)
+                    )
                 try {
                     startActivity(parsed)
                     return true
                 } catch (_: Exception) {
                     if (hasHttpData) return launchVideoChooser(dataUri.toString())
-                    if (!fallback.isNullOrBlank()) return openExternalUrl(fallback, choose = true)
+                    if (!fallback.isNullOrBlank()) return openInBrowser(fallback, choose = true)
                 }
             } catch (e: Exception) {
                 Log.w("AnimeLife", "Failed to parse intent URI", e)
             }
+            return false
         }
 
         if (lower.startsWith("vlc://")) {
             val target = rawUrl.substring(6).trim()
-            val videoUrl = if (target.lowercase().startsWith("http://") ||
-                target.lowercase().startsWith("https://")
-            ) target else "https://$target"
-            return launchVideoChooser(videoUrl)
+            val normalized = if (target.lowercase().startsWith("http")) target else "http://$target"
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(normalized)).apply {
+                setPackage("org.videolan.vlc")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            return try {
+                startActivity(intent)
+                true
+            } catch (_: Exception) {
+                launchVideoChooser(normalized)
+            }
         }
 
-        if (lower.startsWith("vlc-x-callback://")) {
-            val target = Uri.parse(rawUrl).getQueryParameter("url")?.trim()
-            if (!target.isNullOrEmpty()) return launchVideoChooser(target)
+        return if (choose) {
+            openInBrowser(rawUrl, choose = true)
+        } else {
+            launchVideoChooser(rawUrl)
         }
-
-        if (lower.startsWith("http://") || lower.startsWith("https://")) {
-            return launchVideoChooser(rawUrl)
-        }
-
-        return openExternalUrl(rawUrl, choose = true)
     }
 
-    private fun launchVideoChooser(videoUrl: String): Boolean {
+    private fun launchVideoChooser(url: String): Boolean {
+        val uri = Uri.parse(url)
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "video/*")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
         return try {
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(Uri.parse(videoUrl), "video/*")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            val chooser = Intent.createChooser(intent, "Open with Video Player").apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(chooser)
+            startActivity(Intent.createChooser(viewIntent, "Open video with").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             true
         } catch (_: Exception) {
-            openExternalUrl(videoUrl, choose = true)
+            openInBrowser(url, choose = false)
         }
     }
 
-    private fun openExternalUrl(url: String, choose: Boolean): Boolean {
+    private fun openInBrowser(url: String, choose: Boolean): Boolean {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
         return try {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (choose) {
+                startActivity(Intent.createChooser(intent, "Open with").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } else {
+                startActivity(intent)
             }
-            val target = if (choose) {
-                Intent.createChooser(intent, "Open / Download with").apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-            } else intent
-            startActivity(target)
             true
         } catch (_: Exception) {
             false
