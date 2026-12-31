@@ -1,11 +1,9 @@
-import 'dart:async';
 import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
-import 'package:media_kit_video/media_kit_video.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'native_player.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -15,654 +13,250 @@ Future<void> main() async {
 
 class AnimeLifeApp extends StatelessWidget {
   const AnimeLifeApp({super.key});
-
   @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'AnimeLife',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData.dark(useMaterial3: true),
-      home: const AnimeLifeWebScreen(),
-    );
-  }
-}
-
-class _QualityOption {
-  final String label;
-  final String url;
-
-  const _QualityOption({required this.label, required this.url});
-}
-
-class _SubtitleOption {
-  final String label;
-  final String? lang;
-  final String url;
-
-  const _SubtitleOption({
-    required this.label,
-    required this.url,
-    this.lang,
-  });
-}
-
-class _NativeLaunchData {
-  final String url;
-  final String title;
-  final String? episodeId;
-  final List<_QualityOption> qualities;
-  final List<_SubtitleOption> subtitles;
-  final int startSeconds;
-  final Map<String, String> headers;
-
-  const _NativeLaunchData({
-    required this.url,
-    required this.title,
-    this.episodeId,
-    this.qualities = const [],
-    this.subtitles = const [],
-    this.startSeconds = 0,
-    this.headers = const {},
-  });
+  Widget build(BuildContext context) => MaterialApp(
+        title: 'AnimeLife',
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData.dark(useMaterial3: true),
+        home: const AnimeLifeWebScreen(),
+      );
 }
 
 class AnimeLifeWebScreen extends StatefulWidget {
   const AnimeLifeWebScreen({super.key});
-
   @override
   State<AnimeLifeWebScreen> createState() => _AnimeLifeWebScreenState();
 }
 
 class _AnimeLifeWebScreenState extends State<AnimeLifeWebScreen> {
-  static const String _siteUrl = 'https://animelife-ind.cloud.run';
-
-  late final WebViewController _controller;
-  bool _isLoading = true;
-  bool _playerOpen = false;
-  String? _errorText;
+  static const _siteUrl = 'https://animelife-ind.cloud.run';
+  static const _extCh = MethodChannel('com.animelife.app/external');
+  late final WebViewController _c;
+  bool _loading = true, _playerOpen = false;
+  String? _err;
 
   @override
   void initState() {
     super.initState();
-    _controller = WebViewController()
+    _c = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(const Color(0xFF0B0B0F))
-      ..addJavaScriptChannel(
-        'NativePlayer',
-        onMessageReceived: (JavaScriptMessage message) {
-          _handleNativeMessage(message.message);
+      ..addJavaScriptChannel('NativePlayer', onMessageReceived: (m) => _onNative(m.message))
+      ..addJavaScriptChannel('NativeExternal', onMessageReceived: (m) => _onExt(m.message))
+      ..setNavigationDelegate(NavigationDelegate(
+        onPageStarted: (_) { if (mounted) setState(() { _loading = true; _err = null; }); },
+        onPageFinished: (_) { if (mounted) setState(() => _loading = false); _inject(); },
+        onWebResourceError: (e) {
+          if (!mounted || e.isForMainFrame != true) return;
+          final d = e.description.toUpperCase();
+          if (d.contains('ERR_UNKNOWN_URL_SCHEME') || d.contains('ERR_ABORTED')) return;
+          setState(() { _loading = false; _err = e.description; });
         },
-      )
-      ..setNavigationDelegate(
-        NavigationDelegate(
-          onPageStarted: (String url) {
-            if (!mounted) return;
-            setState(() {
-              _isLoading = true;
-              _errorText = null;
-            });
-          },
-          onPageFinished: (String url) {
-            if (!mounted) return;
-            setState(() {
-              _isLoading = false;
-            });
-            _injectBridge();
-          },
-          onWebResourceError: (WebResourceError error) {
-            if (!mounted || error.isForMainFrame != true) return;
-            setState(() {
-              _isLoading = false;
-              _errorText = error.description;
-            });
-          },
-          onNavigationRequest: (NavigationRequest request) {
-            final extracted = _extractExternalPlayerUrl(request.url);
-            if (extracted != null) {
-              _openNativePlayer(
-                _NativeLaunchData(
-                  url: extracted,
-                  title: _titleFromUrl(extracted),
-                ),
-              );
-              return NavigationDecision.prevent;
-            }
-            return NavigationDecision.navigate;
-          },
-        ),
-      )
+        onNavigationRequest: (r) {
+          final u = r.url.trim(), l = u.toLowerCase();
+          if (l.startsWith('about:') || l.startsWith('data:') || l.startsWith('blob:') || l.startsWith('javascript:')) return NavigationDecision.navigate;
+          if (_isPlayer(u)) { _ext('openExternalPlayer', u); return NavigationDecision.prevent; }
+          if (!_isHttp(u)) { _ext('openUrl', u); return NavigationDecision.prevent; }
+          if (_isDl(u)) { _ext('openDownload', u); return NavigationDecision.prevent; }
+          return NavigationDecision.navigate;
+        },
+      ))
       ..loadRequest(Uri.parse(_siteUrl));
   }
 
-  Future<void> _injectBridge() async {
-    const js = r'''
-(function() {
-  if (window.__animeLifeBridgeInstalled) return;
-  window.__animeLifeBridgeInstalled = true;
-
-  function sendUrl(raw) {
-    if (!raw || typeof raw !== 'string') return;
-    if (window.NativePlayer && window.NativePlayer.postMessage) {
-      window.NativePlayer.postMessage(raw);
-    }
+  Future<void> _inject() async {
+    const js = r'''(function(){if(window.__alB)return;window.__alB=1;
+function ex(a,u){if(u&&window.NativeExternal)window.NativeExternal.postMessage(JSON.stringify({action:a,url:u}));}
+function isP(l){return /^(vlc|vlc-x-callback|intent|mxplayer|mx|mpv|potplayer|play):\/\//.test(l)||l.indexOf('nplayer-')===0;}
+function isI(l){return /accounts\.google\.com|firebaseapp\.com|googleapis\.com|gstatic\.com|animelife-ind\.cloud\.run/.test(l);}
+function isD(l){return /telegram-file-to-link|\/dl\/|\/download(\?|$)|download=(1|true)/.test(l);}
+function ha(el,ev){var r=el.getAttribute('href')||el.href||'',a=el.href||r,rl=r.toLowerCase(),al=a.toLowerCase();
+if(isP(rl)){if(ev)ev.preventDefault();ex('player',r);return true;}
+if(!/^https?:\/\//.test(al))return false;
+var t=(el.getAttribute('target')||'').toLowerCase();
+if(el.hasAttribute('download')||(t==='_blank'&&!isI(al))||isD(al)){if(ev)ev.preventDefault();ex('download',a);return true;}return false;}
+document.addEventListener('click',function(e){var el=e.target;while(el&&el.tagName!=='A')el=el.parentElement;if(el)ha(el,e);},true);
+var oc=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(ha(this,null))return;return oc.apply(this,arguments);};
+var oo=window.open;if(typeof oo==='function')window.open=function(u){if(typeof u==='string'&&u.trim()){var s=u.trim(),l=s.toLowerCase();
+if(isP(l)){ex('player',s);return null;}if(/^https?:\/\//.test(l)&&!isI(l)){ex('download',s);return null;}}return oo.apply(this,arguments);};
+var ls='';document.addEventListener('error',function(e){var el=e.target;if(!el||el.tagName!=='VIDEO')return;var s=el.currentSrc||el.src||'';
+if(!/^https?:\/\//.test(s)||/youtube\.com|youtu\.be/.test(s)||s===ls)return;ls=s;setTimeout(function(){ls='';},3000);
+if(window.NativePlayer)window.NativePlayer.postMessage(s);},true);})();''';
+    try { await _c.runJavaScript(js); } catch (_) {}
   }
 
-  function isPlayerLink(u) {
-    if (!u || typeof u !== 'string') return false;
-    var l = u.toLowerCase();
-    if (l.indexOf('vlc://') === 0 || l.indexOf('vlc-x-callback://') === 0) {
-      return true;
+  void _onExt(String raw) {
+    final t = raw.trim();
+    if (t.isEmpty) return;
+    if (t.startsWith('{')) {
+      try {
+        final d = jsonDecode(t);
+        if (d is Map) {
+          final a = (d['action'] ?? '').toString().toLowerCase();
+          final u = (d['url'] ?? '').toString().trim();
+          if (u.isEmpty) return;
+          _ext(a == 'player' || _isPlayer(u) ? 'openExternalPlayer' : (a == 'download' ? 'openDownload' : 'openUrl'), u);
+          return;
+        }
+      } catch (_) {}
     }
-    if (l.indexOf('intent://') === 0) {
-      return l.indexOf('mxtech') !== -1 ||
-          l.indexOf('videolan') !== -1 ||
-          l.indexOf('mpv') !== -1 ||
-          l.indexOf('type=video') !== -1 ||
-          /\.(mkv|mp4|m3u8|webm|mov|avi|ts)(\?|#|;|$)/.test(l);
-    }
-    if (l.indexOf('http://') === 0 || l.indexOf('https://') === 0) {
-      var clean = l.split('?')[0].split('#')[0];
-      return /\.(mkv|mp4|m3u8|webm|mov|avi|ts)$/.test(clean);
-    }
-    return false;
+    _ext(_isPlayer(t) ? 'openExternalPlayer' : (_isHttp(t) ? 'openDownload' : 'openUrl'), t);
   }
 
-  var lastSent = '';
-  document.addEventListener('error', function(e) {
-    var el = e.target;
-    if (!el || el.tagName !== 'VIDEO') return;
-    var src = el.currentSrc || el.src || '';
-    if (!src || src.indexOf('http') !== 0) return;
-    if (src.indexOf('youtube.com') !== -1 || src.indexOf('youtu.be') !== -1) return;
-    if (src === lastSent) return;
-    lastSent = src;
-    setTimeout(function() { lastSent = ''; }, 3000);
-    sendUrl(src);
-  }, true);
-
-  document.addEventListener('click', function(e) {
-    var el = e.target;
-    while (el && el.tagName !== 'A') {
-      el = el.parentElement;
-    }
-    if (!el || el.hasAttribute('download')) return;
-    var href = el.getAttribute('href') || el.href || '';
-    var lower = href.toLowerCase();
-    if (lower.indexOf('vlc://') === 0 ||
-        lower.indexOf('vlc-x-callback://') === 0 ||
-        (lower.indexOf('intent://') === 0 &&
-          (lower.indexOf('mxtech') !== -1 ||
-           lower.indexOf('videolan') !== -1 ||
-           lower.indexOf('mpv') !== -1 ||
-           lower.indexOf('type=video') !== -1 ||
-           /\.(mkv|mp4|m3u8|webm|mov|avi|ts)(\?|#|;|$)/.test(lower)))) {
-      e.preventDefault();
-      sendUrl(href);
-    }
-  }, true);
-
-  var origOpen = window.open;
-  if (typeof origOpen === 'function') {
-    window.open = function(url) {
-      if (isPlayerLink(url)) {
-        sendUrl(url);
-        return null;
-      }
-      return origOpen.apply(this, arguments);
-    };
-  }
-})();
-''';
+  Future<void> _ext(String m, String u) async {
     try {
-      await _controller.runJavaScript(js);
-    } catch (_) {}
+      final ok = await _extCh.invokeMethod(m, {'url': u});
+      if (ok != true && mounted) _toast('Compatible app dorakaledu');
+    } on MissingPluginException {
+      if (mounted) _toast('MainActivity.kt channel missing');
+    } catch (_) {
+      if (mounted) _toast('External app open error');
+    }
   }
 
-  void _handleNativeMessage(String raw) {
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) return;
+  void _toast(String msg) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
 
-    final data = _parseLaunchData(trimmed);
-    if (data == null) {
-      if (mounted && _isYouTubeUrl(trimmed)) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('YouTube videos web player lone play avuthayi'),
-          ),
-        );
-      }
+  void _onNative(String raw) {
+    final t = raw.trim();
+    if (t.isEmpty) return;
+    final data = _parse(t);
+    if (data == null || _isYt(data.url)) {
+      if (mounted && _isYt(t)) _toast('YouTube videos web player lone play avuthayi');
       return;
     }
-    if (_isYouTubeUrl(data.url)) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('YouTube videos web player lone play avuthayi'),
-          ),
-        );
-      }
-      return;
-    }
-    _openNativePlayer(data);
+    _openPlayer(data);
   }
 
-  _NativeLaunchData? _parseLaunchData(String raw) {
+  LaunchData? _parse(String raw) {
     if (raw.startsWith('{')) {
       try {
-        final decoded = jsonDecode(raw);
-        if (decoded is Map) {
-          final rawUrl = (decoded['url'] ?? '').toString().trim();
-          final url = _extractExternalPlayerUrl(rawUrl) ?? rawUrl;
-          if (!_isHttpUrl(url)) return null;
-
-          final rawTitle = (decoded['title'] ?? '').toString().trim();
-          final rawId = (decoded['id'] ?? decoded['episodeId'] ?? '')
-              .toString()
-              .trim();
-
-          final qualities = <_QualityOption>[];
-          final rawQualities = decoded['qualities'];
-          if (rawQualities is List) {
-            for (final item in rawQualities) {
-              if (item is Map) {
-                final qUrl = (item['url'] ?? '').toString().trim();
-                final qLabel =
-                    (item['label'] ?? item['name'] ?? '').toString().trim();
-                if (_isHttpUrl(qUrl) && !_isYouTubeUrl(qUrl)) {
-                  qualities.add(
-                    _QualityOption(
-                      label: qLabel.isEmpty ? 'Default' : qLabel,
-                      url: qUrl,
-                    ),
-                  );
-                }
+        final d = jsonDecode(raw);
+        if (d is Map) {
+          final ru = (d['url'] ?? '').toString().trim();
+          final u = _extract(ru) ?? ru;
+          if (!_isHttp(u)) return null;
+          final qs = <QualityOption>[];
+          if (d['qualities'] is List) {
+            for (final it in d['qualities']) {
+              if (it is Map) {
+                final qu = (it['url'] ?? '').toString().trim(), ql = (it['label'] ?? it['name'] ?? '').toString().trim();
+                if (_isHttp(qu) && !_isYt(qu)) qs.add(QualityOption(ql.isEmpty ? 'Default' : ql, qu));
               }
             }
           }
-
-          final subtitles = <_SubtitleOption>[];
-          final rawSubs = decoded['subtitles'];
-          if (rawSubs is List) {
-            for (final item in rawSubs) {
-              if (item is Map) {
-                final sUrl = (item['url'] ?? '').toString().trim();
-                final sLabel = (item['label'] ?? '').toString().trim();
-                final sLang =
-                    (item['lang'] ?? item['language'] ?? '').toString().trim();
-                if (_isHttpUrl(sUrl)) {
-                  subtitles.add(
-                    _SubtitleOption(
-                      label: sLabel.isEmpty
-                          ? (sLang.isEmpty ? 'Subtitle' : sLang.toUpperCase())
-                          : sLabel,
-                      lang: sLang.isEmpty ? null : sLang,
-                      url: sUrl,
-                    ),
-                  );
-                }
+          final ss = <SubtitleOption>[];
+          if (d['subtitles'] is List) {
+            for (final it in d['subtitles']) {
+              if (it is Map) {
+                final su = (it['url'] ?? '').toString().trim(), sl = (it['label'] ?? '').toString().trim();
+                final sg = (it['lang'] ?? it['language'] ?? '').toString().trim();
+                if (_isHttp(su)) ss.add(SubtitleOption(sl.isEmpty ? (sg.isEmpty ? 'Subtitle' : sg.toUpperCase()) : sl, su, sg.isEmpty ? null : sg));
               }
             }
           }
-
-          final rawStart = decoded['startSeconds'];
-          int startSeconds = 0;
-          if (rawStart is num) {
-            startSeconds = rawStart.toInt();
-          } else if (rawStart != null) {
-            startSeconds = int.tryParse(rawStart.toString()) ?? 0;
+          final rs = d['startSeconds'];
+          int st = rs is num ? rs.toInt() : (int.tryParse('$rs') ?? 0);
+          if (st < 0) st = 0;
+          final h = <String, String>{};
+          if (d['headers'] is Map) {
+            d['headers'].forEach((k, v) { final ks = '$k'.trim(), vs = '$v'.trim(); if (ks.isNotEmpty && vs.isNotEmpty) h[ks] = vs; });
           }
-          if (startSeconds < 0) startSeconds = 0;
-
-          final headers = <String, String>{};
-          final rawHeaders = decoded['headers'];
-          if (rawHeaders is Map) {
-            rawHeaders.forEach((key, value) {
-              final k = key.toString().trim();
-              final v = value.toString().trim();
-              if (k.isNotEmpty && v.isNotEmpty) {
-                headers[k] = v;
-              }
-            });
-          }
-
-          return _NativeLaunchData(
-            url: url,
-            title: rawTitle.isEmpty ? _titleFromUrl(url) : rawTitle,
-            episodeId: rawId.isEmpty ? null : rawId,
-            qualities: qualities,
-            subtitles: subtitles,
-            startSeconds: startSeconds,
-            headers: headers,
-          );
+          final title = (d['title'] ?? '').toString().trim(), id = (d['id'] ?? d['episodeId'] ?? '').toString().trim();
+          return LaunchData(url: u, title: title.isEmpty ? _urlTitle(u) : title, episodeId: id.isEmpty ? null : id, qualities: qs, subtitles: ss, startSeconds: st, headers: h);
         }
-      } catch (_) {
-        return null;
-      }
+      } catch (_) { return null; }
     }
-
-    final candidate = _extractExternalPlayerUrl(raw) ?? raw;
-    if (!_isHttpUrl(candidate)) return null;
-    return _NativeLaunchData(
-      url: candidate,
-      title: _titleFromUrl(candidate),
-    );
+    final cand = _extract(raw) ?? raw;
+    return _isHttp(cand) ? LaunchData(url: cand, title: _urlTitle(cand)) : null;
   }
 
-  bool _isHttpUrl(String url) {
-    final lower = url.toLowerCase();
-    return lower.startsWith('http://') || lower.startsWith('https://');
+  bool _isHttp(String u) => RegExp(r'^https?://', caseSensitive: false).hasMatch(u.trim());
+  bool _isPlayer(String u) => RegExp(r'^(vlc|vlc-x-callback|intent|mxplayer|mx|mpv|potplayer|play)://|^nplayer-', caseSensitive: false).hasMatch(u.trim());
+  bool _isDl(String u) {
+    final uri = Uri.tryParse(u);
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) return false;
+    return RegExp(r'telegram-file-to-link|/dl/|/download(\?|$)|download=(1|true)', caseSensitive: false).hasMatch(u);
+  }
+  bool _isYt(String u) => RegExp(r'youtube\.com|youtu\.be|youtube-nocookie\.com', caseSensitive: false).hasMatch(Uri.tryParse(u)?.host ?? '');
+  bool _isVid(String u) {
+    final uri = Uri.tryParse(u);
+    return uri != null && (uri.scheme == 'http' || uri.scheme == 'https') && RegExp(r'\.(mkv|mp4|m3u8|webm|mov|avi|ts)$', caseSensitive: false).hasMatch(uri.path);
   }
 
-  bool _isYouTubeUrl(String url) {
-    final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
-    return host.contains('youtube.com') ||
-        host.contains('youtu.be') ||
-        host.contains('youtube-nocookie.com');
-  }
-
-  bool _isDirectVideoUrl(String url) {
-    final uri = Uri.tryParse(url);
-    if (uri == null) return false;
-    final scheme = uri.scheme.toLowerCase();
-    if (scheme != 'http' && scheme != 'https') return false;
-    final path = uri.path.toLowerCase();
-    return path.endsWith('.mkv') ||
-        path.endsWith('.mp4') ||
-        path.endsWith('.m3u8') ||
-        path.endsWith('.webm') ||
-        path.endsWith('.mov') ||
-        path.endsWith('.avi') ||
-        path.endsWith('.ts');
-  }
-
-  String? _extractExternalPlayerUrl(String raw) {
-    final clean = raw.trim();
-    final lower = clean.toLowerCase();
-
-    if (lower.startsWith('vlc://')) {
-      final rest = clean.substring(6).trim();
-      if (rest.isEmpty) return null;
-      return _isHttpUrl(rest) ? rest : 'https://$rest';
+  String? _extract(String raw) {
+    final c = raw.trim(), l = c.toLowerCase();
+    if (l.startsWith('vlc://')) {
+      final r = c.substring(6).trim();
+      return r.isEmpty ? null : (_isHttp(r) ? r : 'https://$r');
     }
-
-    if (lower.startsWith('vlc-x-callback://')) {
-      final target = Uri.tryParse(clean)?.queryParameters['url']?.trim();
-      if (target != null && _isHttpUrl(target)) return target;
-      return null;
+    if (l.startsWith('vlc-x-callback://')) {
+      final t = Uri.tryParse(c)?.queryParameters['url']?.trim();
+      return (t != null && _isHttp(t)) ? t : null;
     }
-
-    if (lower.startsWith('intent://')) {
-      final afterIntent = clean.substring(9);
-      final hashIdx = afterIntent.indexOf('#Intent;');
-      if (hashIdx != -1) {
-        final target = afterIntent.substring(0, hashIdx);
-        final extras = afterIntent.substring(hashIdx + 8);
-        final lowerExtras = extras.toLowerCase();
-        final schemeMatch =
-            RegExp(r'(?:^|;)scheme=([^;]+)', caseSensitive: false)
-                .firstMatch(extras);
-        final scheme = (schemeMatch?.group(1) ?? 'https').trim().toLowerCase();
-        if (scheme != 'http' && scheme != 'https') return null;
-        final candidate = _isHttpUrl(target) ? target : '$scheme://$target';
-        final isVideoIntent = lowerExtras.contains('mxtech') ||
-            lowerExtras.contains('videolan') ||
-            lowerExtras.contains('mpv') ||
-            lowerExtras.contains('type=video') ||
-            _isDirectVideoUrl(candidate);
-        if (isVideoIntent) return candidate;
+    if (l.startsWith('intent://')) {
+      final a = c.substring(9), i = a.indexOf('#Intent;');
+      if (i != -1) {
+        final tgt = a.substring(0, i), ex = a.substring(i + 8);
+        final sc = (RegExp(r'(?:^|;)scheme=([^;]+)', caseSensitive: false).firstMatch(ex)?.group(1) ?? 'https').trim().toLowerCase();
+        if (sc != 'http' && sc != 'https') return null;
+        final cand = _isHttp(tgt) ? tgt : '$sc://$tgt';
+        if (RegExp(r'mxtech|videolan|mpv|type=video', caseSensitive: false).hasMatch(ex) || _isVid(cand)) return cand;
       }
       return null;
     }
-
-    if (_isDirectVideoUrl(clean)) return clean;
-    return null;
+    return _isVid(c) ? c : null;
   }
 
-  String _titleFromUrl(String url) {
-    final segments = Uri.tryParse(url)?.pathSegments ?? [];
-    if (segments.isEmpty) return 'AnimeLife Player';
-    final last = Uri.decodeComponent(segments.last).trim();
+  String _urlTitle(String u) {
+    final segs = Uri.tryParse(u)?.pathSegments ?? [];
+    if (segs.isEmpty) return 'AnimeLife Player';
+    final last = Uri.decodeComponent(segs.last).trim();
     return last.isEmpty ? 'AnimeLife Player' : last;
   }
 
-  void _reload() {
-    setState(() {
-      _isLoading = true;
-      _errorText = null;
-    });
-    _controller.loadRequest(Uri.parse(_siteUrl));
-  }
-
-  Future<void> _openNativePlayer(_NativeLaunchData data) async {
+  Future<void> _openPlayer(LaunchData data) async {
     if (!mounted || _playerOpen) return;
     _playerOpen = true;
     try {
-      final result = await Navigator.push>(
-        context,
-        MaterialPageRoute(
-          builder: (_) => NativePlayerScreen(data: data),
-        ),
-      );
-      if (result != null && mounted) {
-        await _sendProgressToWeb(result);
+      final res = await Navigator.push(context, MaterialPageRoute(builder: (_) => NativePlayerScreen(data: data)));
+      if (res is Map && mounted) {
+        final p = res['position'], d = res['duration'];
+        if ((p is int && p > 0) || (d is int && d > 0)) {
+          final enc = jsonEncode(res);
+          try { await _c.runJavaScript('(function(){var d=$enc;window.dispatchEvent(new CustomEvent("animelife:native-progress",{detail:d}));if(typeof window.onNativePlayerProgress==="function")window.onNativePlayerProgress(d);})();'); } catch (_) {}
+        }
       }
-    } finally {
-      _playerOpen = false;
-    }
-  }
-
-  Future<void> _sendProgressToWeb(Map<String, dynamic> progress) async {
-    final pos = progress['position'];
-    final dur = progress['duration'];
-    final posSec = pos is int ? pos : 0;
-    final durSec = dur is int ? dur : 0;
-    if (posSec <= 0 && durSec <= 0) return;
-    final encoded = jsonEncode(progress);
-    try {
-      await _controller.runJavaScript(
-        '(function(){var d=$encoded;'
-        'window.dispatchEvent(new CustomEvent("animelife:native-progress",{detail:d}));'
-        'if(typeof window.onNativePlayerProgress==="function"){window.onNativePlayerProgress(d);}'
-        '})();',
-      );
-    } catch (_) {}
+    } finally { _playerOpen = false; }
   }
 
   @override
-  Widget build(BuildContext context) {
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (bool didPop, Object? result) async {
-        if (didPop) return;
-        if (await _controller.canGoBack()) {
-          await _controller.goBack();
-        } else {
-          SystemNavigator.pop();
-        }
-      },
-      child: Scaffold(
-        backgroundColor: const Color(0xFF0B0B0F),
-        body: SafeArea(
-          child: Stack(
-            children: [
-              WebViewWidget(controller: _controller),
-              if (_isLoading)
-                const Positioned(
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  child: LinearProgressIndicator(
-                    color: Color(0xFFFF8A2B),
-                  ),
-                ),
-              if (_errorText != null)
+  Widget build(BuildContext context) => PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) async {
+          if (didPop) return;
+          if (await _c.canGoBack()) { await _c.goBack(); } else { SystemNavigator.pop(); }
+        },
+        child: Scaffold(
+          backgroundColor: const Color(0xFF0B0B0F),
+          body: SafeArea(
+            child: Stack(children: [
+              WebViewWidget(controller: _c),
+              if (_loading) const Positioned(top: 0, left: 0, right: 0, child: LinearProgressIndicator(color: Color(0xFFFF8A2B))),
+              if (_err != null)
                 Positioned.fill(
                   child: Container(
                     color: const Color(0xFF0B0B0F),
                     padding: const EdgeInsets.all(20),
-                    child: Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            'Page load error: $_errorText',
-                            textAlign: TextAlign.center,
-                          ),
-                          const SizedBox(height: 16),
-                          ElevatedButton(
-                            onPressed: _reload,
-                            child: const Text('Retry'),
-                          ),
-                        ],
-                      ),
-                    ),
+                    child: Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      Text('Page load error: $_err', textAlign: TextAlign.center),
+                      const SizedBox(height: 16),
+                      ElevatedButton(onPressed: () { setState(() { _loading = true; _err = null; }); _c.loadRequest(Uri.parse(_siteUrl)); }, child: const Text('Retry')),
+                    ])),
                   ),
                 ),
-            ],
+            ]),
           ),
         ),
-      ),
-    );
-  }
+      );
 }
-
-class NativePlayerScreen extends StatefulWidget {
-  final _NativeLaunchData data;
-
-  const NativePlayerScreen({super.key, required this.data});
-
-  @override
-  State<NativePlayerScreen> createState() => _NativePlayerScreenState();
-}
-
-class _NativePlayerScreenState extends State<NativePlayerScreen> {
-  static const List<double> _speeds = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
-
-  late final Player _player;
-  late final VideoController _controller;
-
-  StreamSubscription<bool>? _playingSub;
-  StreamSubscription<Duration>? _positionSub;
-  StreamSubscription<Duration>? _durationSub;
-  StreamSubscription<Duration>? _bufferSub;
-  StreamSubscription<bool>? _bufferingSub;
-  StreamSubscription<double>? _rateSub;
-  StreamSubscription<String>? _errorSub;
-  StreamSubscription<Tracks>? _tracksSub;
-  StreamSubscription<Track>? _trackSub;
-
-  Timer? _hideTimer;
-  late String _activeUrl;
-  Duration? _pendingSeek;
-  bool _closing = false;
-
-  bool _playing = true;
-  bool _isBuffering = true;
-  bool _isDragging = false;
-  bool _showControls = true;
-  double _dragMs = 0;
-  double _rate = 1.0;
-  Duration _position = Duration.zero;
-  Duration _duration = Duration.zero;
-  Duration _buffered = Duration.zero;
-  String? _error;
-  BoxFit _videoFit = BoxFit.contain;
-
-  List<AudioTrack> _audioTracks = const [];
-  List<SubtitleTrack> _subtitleTracks = const [];
-  AudioTrack? _activeAudio;
-  SubtitleTrack? _activeSubtitle;
-  String? _activeExtSubUrl;
-
-  @override
-  void initState() {
-    super.initState();
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-    SystemChrome.setPreferredOrientations([
-      DeviceOrientation.landscapeLeft,
-      DeviceOrientation.landscapeRight,
-    ]);
-
-    _activeUrl = widget.data.url;
-    _player = Player();
-    _controller = VideoController(_player);
-
-    _playingSub = _player.stream.playing.listen((bool playing) {
-      if (!mounted) return;
-      setState(() {
-        _playing = playing;
-      });
-      if (playing) {
-        _restartHideTimer();
-      } else {
-        _hideTimer?.cancel();
-      }
-    });
-
-    _positionSub = _player.stream.position.listen((Duration pos) {
-      if (!mounted || _isDragging) return;
-      setState(() {
-        _position = pos;
-      });
-    });
-
-    _durationSub = _player.stream.duration.listen((Duration dur) {
-      if (!mounted) return;
-      setState(() {
-        _duration = dur;
-      });
-      if (dur > Duration.zero && _pendingSeek != null) {
-        final target = _pendingSeek!;
-        _pendingSeek = null;
-        if (target < dur) {
-          _player.seek(target);
-        }
-      }
-    });
-
-    _bufferSub = _player.stream.buffer.listen((Duration buf) {
-      if (!mounted) return;
-      setState(() {
-        _buffered = buf;
-      });
-    });
-
-    _bufferingSub = _player.stream.buffering.listen((bool buffering) {
-      if (!mounted) return;
-      setState(() {
-        _isBuffering = buffering;
-      });
-    });
-
-    _rateSub = _player.stream.rate.listen((double rate) {
-      if (!mounted) return;
-      setState(() {
-        _rate = rate;
-      });
-    });
-
-    _errorSub = _player.stream.error.listen((String message) {
-      if (!mounted) return;
-      setState(() {
-        _error = message;
-        _isBuffering = false;
-        _showControls = true;
-      });
-    });
-
-    _tracksSub = _player.stream.tracks.listen((Tracks tracks) {
-      if (!mounted) return;
-      setState(() {
-        _audioTracks = tracks.audio
-            .where((t) => t.id != 'auto' && t.id != 'no')
-            .toList();
-        _subtitleTracks = tracks.subtitle
-            .where((t) => t.id != 'auto' && t.id != 'no')
-            .toList();
-      });
-    });
-
-    _trackSub = _player.stream.track.listen((Track track) {
-      if (!mounted) return;
-      setState(() {
-        _activeAudio
+// END MAIN
