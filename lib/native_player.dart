@@ -8,14 +8,17 @@ import 'package:media_kit_video/media_kit_video.dart';
 class QualityOption {
   final String label;
   final String url;
-  const QualityOption(this.label, this.url, {this.headers});
   final Map<String, String>? headers;
+
+  const QualityOption(this.label, this.url, {this.headers});
 }
 
 class SubtitleOption {
   final String label;
   final String url;
-  const SubtitleOption(this.label, this.url);
+  final String? language;
+
+  const SubtitleOption(this.label, this.url, [this.language]);
 }
 
 class LaunchData {
@@ -334,7 +337,10 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
                   ),
                   Row(
                     children: [
-                      const Text('Sharpness', style: TextStyle(color: Colors.white70)),
+                      const Text(
+                        'Sharpness',
+                        style: TextStyle(color: Colors.white70),
+                      ),
                       Expanded(
                         child: Slider(
                           value: _sharpness,
@@ -349,7 +355,10 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
                   ),
                   if (widget.data.qualities.isNotEmpty)
                     ListTile(
-                      title: const Text('Quality', style: TextStyle(color: Colors.white)),
+                      title: const Text(
+                        'Quality',
+                        style: TextStyle(color: Colors.white),
+                      ),
                       onTap: () {
                         Navigator.pop(ctx);
                         _openQualitySheet();
@@ -376,7 +385,8 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
     ]);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _channel.invokeMethod('resetBrightness').catchError((_) {});
-    _channel.invokeMethod('setKeepScreenOn', {'enabled': false}).catchError((_) {});
+    _channel
+        .invokeMethod('setKeepScreenOn', {'enabled': false}).catchError((_) {});
     _player.dispose();
     super.dispose();
   }
@@ -451,7 +461,10 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
               ),
               if (_hudText != null)
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 8,
+                  ),
                   decoration: BoxDecoration(
                     color: Colors.black87,
                     borderRadius: BorderRadius.circular(8),
@@ -512,7 +525,10 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           IconButton(
-                            icon: const Icon(Icons.replay_10, color: Colors.white),
+                            icon: const Icon(
+                              Icons.replay_10,
+                              color: Colors.white,
+                            ),
                             onPressed: () => _seekBy(-10),
                           ),
                           IconButton(
@@ -524,7 +540,10 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
                             onPressed: () => _player.playOrPause(),
                           ),
                           IconButton(
-                            icon: const Icon(Icons.forward_10, color: Colors.white),
+                            icon: const Icon(
+                              Icons.forward_10,
+                              color: Colors.white,
+                            ),
                             onPressed: () => _seekBy(10),
                           ),
                         ],
