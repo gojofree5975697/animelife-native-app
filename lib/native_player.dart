@@ -5,40 +5,45 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
-import 'player_sheets.dart';
-
 class QualityOption {
   final String label;
   final String url;
-  const QualityOption({required this.label, required this.url});
+  const QualityOption(this.label, this.url, {this.headers});
+  final Map<String, String>? headers;
 }
 
 class SubtitleOption {
   final String label;
   final String url;
-  const SubtitleOption({required this.label, required this.url});
+  const SubtitleOption(this.label, this.url);
 }
 
 class LaunchData {
+  final String url;
   final String title;
-  final String streamUrl;
-  final bool startInPortrait;
+  final String? episodeId;
   final List<QualityOption> qualities;
   final List<SubtitleOption> subtitles;
+  final int startSeconds;
+  final Map<String, String>? headers;
+  final bool startInPortrait;
 
   const LaunchData({
+    required this.url,
     required this.title,
-    required this.streamUrl,
-    this.startInPortrait = true,
+    this.episodeId,
     this.qualities = const [],
     this.subtitles = const [],
+    this.startSeconds = 0,
+    this.headers,
+    this.startInPortrait = true,
   });
 }
 
 class NativePlayerScreen extends StatefulWidget {
-  final LaunchData launchData;
+  final LaunchData data;
 
-  const NativePlayerScreen({super.key, required this.launchData});
+  const NativePlayerScreen({super.key, required this.data});
 
   @override
   State<NativePlayerScreen> createState() => _NativePlayerScreenState();
@@ -56,7 +61,6 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
   bool _showControls = true;
   bool _isLongPressSpeed = false;
   double _normalRate = 1.0;
-  double _activeRate = 1.0;
 
   double _brightness = 0.6;
   double _volume = 0.6;
@@ -64,31 +68,31 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
   Timer? _hudTimer;
   Timer? _controlsTimer;
 
-  // Session-scoped Anime Enhance / mpv settings
   String _enhancePreset = 'Off';
   double _sharpness = 0.0;
   bool _deband = false;
   late String _currentUrl;
-  String? _selectedSubtitle;
+  Map<String, String>? _currentHeaders;
 
   double? _dragStartY;
   double? _dragStartValue;
-  int _dragSide = 0; // -1 left (brightness), 1 right (volume)
+  int _dragSide = 0;
 
   @override
   void initState() {
     super.initState();
-    _currentUrl = widget.launchData.streamUrl;
+    _currentUrl = widget.data.url;
+    _currentHeaders = widget.data.headers;
     _player = Player();
     _controller = VideoController(_player);
 
     _applyInitialOrientation();
     _initNativeChannelState();
-    _openMedia(_currentUrl);
+    _openMedia(_currentUrl, headers: _currentHeaders);
   }
 
   Future<void> _applyInitialOrientation() async {
-    if (widget.launchData.startInPortrait) {
+    if (widget.data.startInPortrait) {
       _isFullscreen = false;
       await SystemChrome.setPreferredOrientations([
         DeviceOrientation.portraitUp,
@@ -111,8 +115,13 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
     } catch (_) {}
   }
 
-  Future<void> _openMedia(String url) async {
-    await _player.open(Media(url), play: true);
+  Future<void> _openMedia(String url, {Map<String, String>? headers}) async {
+    _currentUrl = url;
+    _currentHeaders = headers;
+    await _player.open(Media(url, httpHeaders: headers), play: true);
+    if (widget.data.startSeconds > 0) {
+      await _player.seek(Duration(seconds: widget.data.startSeconds));
+    }
     await _applyMpvEnhance();
   }
 
@@ -121,10 +130,7 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
     if (platform == null) return;
     try {
       final dynamic native = platform;
-      await native.setProperty(
-        'deband',
-        _deband ? 'yes' : 'no',
-      );
+      await native.setProperty('deband', _deband ? 'yes' : 'no');
       final sharpVal = switch (_enhancePreset) {
         'Crisp HD' => 0.45,
         'Vivid' => 0.30,
@@ -132,11 +138,10 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
         _ => _sharpness.clamp(0.0, 1.0),
       };
       await native.setProperty('scale-sharpening', sharpVal.toStringAsFixed(2));
-      if (_enhancePreset == 'Vivid') {
-        await native.setProperty('saturation', '14');
-      } else {
-        await native.setProperty('saturation', '0');
-      }
+      await native.setProperty(
+        'saturation',
+        _enhancePreset == 'Vivid' ? '14' : '0',
+      );
     } catch (_) {}
   }
 
@@ -211,7 +216,7 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
     } catch (_) {}
   }
 
-  void _onHorizontalDragStart(DragStartDetails d) {
+  void _onVerticalDragStart(DragStartDetails d) {
     if (!_isFullscreen || _isLocked) return;
     final width = MediaQuery.of(context).size.width;
     _dragSide = d.globalPosition.dx < width * 0.5 ? -1 : 1;
@@ -219,8 +224,11 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
     _dragStartValue = _dragSide == -1 ? _brightness : _volume;
   }
 
-  void _onHorizontalDragUpdate(DragUpdateDetails d) {
-    if (!_isFullscreen || _isLocked || _dragStartY == null || _dragStartValue == null) {
+  void _onVerticalDragUpdate(DragUpdateDetails d) {
+    if (!_isFullscreen ||
+        _isLocked ||
+        _dragStartY == null ||
+        _dragStartValue == null) {
       return;
     }
     final deltaY = (_dragStartY! - d.globalPosition.dy) / 180.0;
@@ -231,7 +239,7 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
     }
   }
 
-  void _onHorizontalDragEnd(DragEndDetails _) {
+  void _onVerticalDragEnd(DragEndDetails _) {
     _dragStartY = null;
     _dragStartValue = null;
     _dragSide = 0;
@@ -241,17 +249,37 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
     if (!_isFullscreen || _isLocked) return;
     _normalRate = _player.state.rate;
     _isLongPressSpeed = true;
-    _activeRate = 2.0;
-    await _player.setRate(_activeRate);
+    await _player.setRate(2.0);
     _showHud('2.0x Speed');
   }
 
   Future<void> _stopLongPressSpeed() async {
     if (!_isLongPressSpeed) return;
     _isLongPressSpeed = false;
-    _activeRate = _normalRate;
     await _player.setRate(_normalRate);
     _showHud('${_normalRate}x');
+  }
+
+  Future<void> _openQualitySheet() async {
+    if (widget.data.qualities.isEmpty) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF141418),
+      builder: (ctx) => ListView(
+        shrinkWrap: true,
+        children: widget.data.qualities
+            .map(
+              (q) => ListTile(
+                title: Text(q.label, style: const TextStyle(color: Colors.white)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _openMedia(q.url, headers: q.headers ?? _currentHeaders);
+                },
+              ),
+            )
+            .toList(),
+      ),
+    );
   }
 
   Future<void> _openSettingsSheet() async {
@@ -278,23 +306,26 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
                   const SizedBox(height: 12),
                   Wrap(
                     spacing: 8,
-                    children: ['Off', 'Crisp HD', 'Vivid', 'Sharpness'].map((preset) {
-                      final selected = _enhancePreset == preset;
-                      return ChoiceChip(
-                        label: Text(preset),
-                        selected: selected,
-                        onSelected: (_) async {
-                          setState(() => _enhancePreset = preset);
-                          setSheetState(() {});
-                          await _applyMpvEnhance();
-                        },
-                      );
-                    }).toList(),
+                    children: ['Off', 'Crisp HD', 'Vivid', 'Sharpness']
+                        .map(
+                          (preset) => ChoiceChip(
+                            label: Text(preset),
+                            selected: _enhancePreset == preset,
+                            onSelected: (_) async {
+                              setState(() => _enhancePreset = preset);
+                              setSheetState(() {});
+                              await _applyMpvEnhance();
+                            },
+                          ),
+                        )
+                        .toList(),
                   ),
-                  const SizedBox(height: 12),
                   SwitchListTile(
                     value: _deband,
-                    title: const Text('Deband (mpv)', style: TextStyle(color: Colors.white)),
+                    title: const Text(
+                      'Deband (mpv)',
+                      style: TextStyle(color: Colors.white),
+                    ),
                     onChanged: (val) async {
                       setState(() => _deband = val);
                       setSheetState(() {});
@@ -316,17 +347,12 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
                       ),
                     ],
                   ),
-                  if (widget.launchData.qualities.isNotEmpty)
+                  if (widget.data.qualities.isNotEmpty)
                     ListTile(
                       title: const Text('Quality', style: TextStyle(color: Colors.white)),
-                      subtitle: Text(_currentUrl, maxLines: 1, overflow: TextOverflow.ellipsis),
                       onTap: () {
                         Navigator.pop(ctx);
-                        showQualitySheet(
-                          context,
-                          widget.launchData.qualities,
-                          (q) => _openMedia(q.url),
-                        );
+                        _openQualitySheet();
                       },
                     ),
                 ],
@@ -375,7 +401,7 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
                 backgroundColor: Colors.black,
                 foregroundColor: Colors.white,
                 title: Text(
-                  widget.launchData.title,
+                  widget.data.title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -394,7 +420,7 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
           behavior: HitTestBehavior.opaque,
           onTap: () {
             if (_isLocked) {
-              _showHud('Locked — tap lock icon to unlock');
+              _showHud('Locked');
               return;
             }
             setState(() => _showControls = !_showControls);
@@ -411,15 +437,15 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
           },
           onLongPressStart: (_) => _startLongPressSpeed(),
           onLongPressEnd: (_) => _stopLongPressSpeed(),
-          onVerticalDragStart: _onHorizontalDragStart,
-          onVerticalDragUpdate: _onHorizontalDragUpdate,
-          onVerticalDragEnd: _onHorizontalDragEnd,
+          onVerticalDragStart: _onVerticalDragStart,
+          onVerticalDragUpdate: _onVerticalDragUpdate,
+          onVerticalDragEnd: _onVerticalDragEnd,
           child: Stack(
             alignment: Alignment.center,
             children: [
               Center(
                 child: AspectRatio(
-                  aspectRatio: _isFullscreen ? 16 / 9 : 16 / 9,
+                  aspectRatio: 16 / 9,
                   child: Video(controller: _controller),
                 ),
               ),
@@ -432,7 +458,10 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
                   ),
                   child: Text(
                     _hudText!,
-                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
               if (_isFullscreen)
@@ -460,7 +489,10 @@ class _NativePlayerScreenState extends State<NativePlayerScreen> {
                       ),
                       if (!_isLocked)
                         IconButton(
-                          icon: const Icon(Icons.fullscreen_exit, color: Colors.white),
+                          icon: const Icon(
+                            Icons.fullscreen_exit,
+                            color: Colors.white,
+                          ),
                           onPressed: _exitFullscreen,
                         ),
                     ],
