@@ -118,7 +118,7 @@ var ls='';document.addEventListener('error',function(e){var el=e.target;if(!el||
 if(!/^https?:\/\//.test(s)||/youtube\.com|youtu\.be/.test(s)||s===ls)return;ls=s;setTimeout(function(){ls='';},3000);
 if(window.NativePlayer)window.NativePlayer.postMessage(s);},true);
 
-var st={on:false,raf:0,iv:0,mo:null,lastEl:null,route:'',rt:0};
+var st={on:false,raf:0,iv:0,mo:null,lastEl:null,route:'',rt:0,lastUrl:''};
 function postR(o){if(window.NativePlayerRect)window.NativePlayerRect.postMessage(JSON.stringify(o));}
 function okBox(r,vw){if(!r||r.width<Math.max(180,vw*0.55)||r.height<90||r.height>vw*0.9)return false;var rt=r.height/r.width;return rt>=0.38&&rt<=0.85;}
 function pauseVids(mute){
@@ -129,6 +129,19 @@ function pauseVids(mute){
     else if(v.dataset.alSaved){try{v.muted=(v.dataset.alMuted==='1');}catch(_){}delete v.dataset.alSaved;delete v.dataset.alMuted;}
   }
 }
+function checkVidSrc(){
+  if(!st.on)return;
+  var vs=document.querySelectorAll('video');
+  for(var i=0;i<vs.length;i++){
+    var v=vs[i],s=v.currentSrc||v.getAttribute('src')||v.src||'';
+    if(/^https?:\/\//.test(s)&&!/youtube\.com|youtu\.be/.test(s)&&s!==st.lastUrl){
+      st.lastUrl=s;
+      if(window.NativePlayer)window.NativePlayer.postMessage(JSON.stringify({url:s}));
+      break;
+    }
+  }
+}
+document.addEventListener('loadstart',function(e){if(st.on&&e.target&&e.target.tagName==='VIDEO')checkVidSrc();},true);
 function findBox(vw){
   if(st.lastEl&&st.lastEl.isConnected){var lr=st.lastEl.getBoundingClientRect();if(okBox(lr,vw))return st.lastEl;}
   var vids=document.querySelectorAll('video,iframe');
@@ -228,6 +241,7 @@ function report(){
     if(!st.rt)st.rt=setTimeout(function(){if(st.on&&(location.pathname+location.search)!==st.route)postR({routeChanged:true});st.rt=0;},600);
     return;
   }else if(st.rt){clearTimeout(st.rt);st.rt=0;}
+  checkVidSrc();
   pauseVids(true);
   var vw=window.innerWidth||document.documentElement.clientWidth||360;
   var vh=window.innerHeight||document.documentElement.clientHeight||640;
@@ -239,12 +253,13 @@ function report(){
 }
 function sched(){if(st.on&&!st.raf)st.raf=requestAnimationFrame(report);}
 window.__alReportNow=report;
-window.__alStartTrack=function(){
+window.__alSetActiveUrl=function(u){st.lastUrl=u||'';};
+window.__alStartTrack=function(u){
   if(window.__alStopTrack)window.__alStopTrack();
-  st.on=true;st.lastEl=null;st.route=location.pathname+location.search;
+  st.on=true;st.lastEl=null;st.lastUrl=u||'';st.route=location.pathname+location.search;
   window.addEventListener('scroll',sched,true);
   window.addEventListener('resize',sched,true);
-  try{st.mo=new MutationObserver(sched);st.mo.observe(document.body,{childList:true,subtree:true,attributes:false});}catch(_){}
+  try{st.mo=new MutationObserver(sched);st.mo.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});}catch(_){}
   st.iv=setInterval(sched,250);
   report();
 };
@@ -256,7 +271,7 @@ window.__alStopTrack=function(){
   if(st.mo){try{st.mo.disconnect();}catch(_){}st.mo=null;}
   window.removeEventListener('scroll',sched,true);
   window.removeEventListener('resize',sched,true);
-  st.lastEl=null;
+  st.lastEl=null;st.lastUrl='';
   pauseVids(false);
 };
 })();""";
@@ -265,7 +280,8 @@ window.__alStopTrack=function(){
 
   Future<void> _startSlotTracking() async {
     await _inject();
-    try { await _c.runJavaScript('if(window.__alStartTrack)window.__alStartTrack();'); } catch (_) {}
+    final encUrl = jsonEncode(_activeData?.url ?? '');
+    try { await _c.runJavaScript('if(window.__alStartTrack)window.__alStartTrack($encUrl);'); } catch (_) {}
   }
 
   double _toDouble(dynamic v) => v is num ? v.toDouble() : (double.tryParse('$v') ?? 0.0);
@@ -321,7 +337,6 @@ window.__alStopTrack=function(){
       });
     } catch (_) {}
   }
-
   void _onExt(String raw) {
     final t = raw.trim();
     if (t.isEmpty) return;
@@ -470,11 +485,27 @@ window.__alStopTrack=function(){
       await _startSlotTracking();
       return;
     }
+    final cur = _activeData;
+    final merged = (cur != null && data.qualities.isEmpty && cur.qualities.isNotEmpty)
+        ? LaunchData(
+            url: data.url,
+            title: data.title == _urlTitle(data.url) && cur.title.isNotEmpty ? cur.title : data.title,
+            episodeId: data.episodeId ?? cur.episodeId,
+            qualities: cur.qualities,
+            subtitles: data.subtitles.isEmpty ? cur.subtitles : data.subtitles,
+            startSeconds: data.startSeconds,
+            headers: data.headers.isEmpty ? cur.headers : data.headers,
+          )
+        : data;
     setState(() {
-      _activeData = data;
+      _activeData = merged;
       _slotHidden = false;
     });
-    await _startSlotTracking();
+    final encUrl = jsonEncode(merged.url);
+    try { await _c.runJavaScript('if(window.__alSetActiveUrl)window.__alSetActiveUrl($encUrl);'); } catch (_) {}
+    if (cur == null) {
+      await _startSlotTracking();
+    }
   }
 
   Future<void> _closePlayer(Map<String, dynamic> res) async {
@@ -489,7 +520,7 @@ window.__alStopTrack=function(){
     });
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     await SystemChrome.setPreferredOrientations([]);
-        final p = res['position'], d = res['duration'];
+    final p = res['position'], d = res['duration'];
     if ((p is int && p > 0) || (d is int && d > 0)) {
       final enc = jsonEncode(res);
       try {
@@ -627,5 +658,3 @@ window.__alStopTrack=function(){
       );
 }
 // END MAIN
-
-    
