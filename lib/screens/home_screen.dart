@@ -36,7 +36,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return Scaffold(
       backgroundColor: _bg,
       body: SafeArea(
-        child: StreamBuilder<QuerySnapshot>>(
+        child: StreamBuilder<QuerySnapshot>(
           stream: FirebaseFirestore.instance.collection('series').snapshots(),
           builder: (context, snapshot) {
             if (snapshot.connectionState == ConnectionState.waiting) {
@@ -123,6 +123,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
   }
+
   Widget _buildHeader() {
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
@@ -309,6 +310,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ],
     );
   }
+
   Widget _buildPosterCard(SeriesModel item) {
     return GestureDetector(
       onTap: () => widget.onSeriesTap(item),
@@ -353,4 +355,3 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 }
-
