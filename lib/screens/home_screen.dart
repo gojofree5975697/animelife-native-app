@@ -65,8 +65,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         s.title.toLowerCase().contains(_query.toLowerCase()))
                     .toList();
 
-            final featuredList =
-                allSeries.where((s) => s.featured).toList();
+            final featuredList = allSeries.where((s) => s.featured).toList();
             final spotlight = featuredList.isNotEmpty
                 ? featuredList.first
                 : (allSeries.isNotEmpty ? allSeries.first : null);
@@ -108,7 +107,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     SliverToBoxAdapter(child: _buildSpotlight(spotlight)),
                   if (trending.isNotEmpty)
                     SliverToBoxAdapter(
-                        child: _buildRail('Trending Now', trending.take(12).toList())),
+                        child: _buildRail(
+                            'Trending Now', trending.take(12).toList())),
                   if (seriesOnly.isNotEmpty)
                     SliverToBoxAdapter(
                         child: _buildRail('Anime Series', seriesOnly)),
@@ -123,7 +123,6 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
   }
-
   Widget _buildHeader() {
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
@@ -310,7 +309,6 @@ class _HomeScreenState extends State<HomeScreen> {
       ],
     );
   }
-
   Widget _buildPosterCard(SeriesModel item) {
     return GestureDetector(
       onTap: () => widget.onSeriesTap(item),
@@ -355,3 +353,4 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 }
+
