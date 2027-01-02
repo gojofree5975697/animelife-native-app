@@ -4,57 +4,56 @@ class SeriesModel {
   final String id;
   final String title;
   final String synopsis;
-  final String type;
-  final String audio;
-  final String studio;
-  final String maturity;
-  final int year;
   final String posterUrl;
   final String backdropUrl;
   final List<String> genres;
-  final bool featured;
+  final String type;
+  final String audio;
+  final String maturity;
+  final int year;
   final double rating;
-  final int ratingCount;
+  final bool featured;
   final int trendingRank;
 
   const SeriesModel({
     required this.id,
     required this.title,
-    required this.synopsis,
-    required this.type,
-    required this.audio,
-    required this.studio,
-    required this.maturity,
-    required this.year,
-    required this.posterUrl,
-    required this.backdropUrl,
-    required this.genres,
-    required this.featured,
-    required this.rating,
-    required this.ratingCount,
-    required this.trendingRank,
+    this.synopsis = '',
+    this.posterUrl = '',
+    this.backdropUrl = '',
+    this.genres = const [],
+    this.type = 'series',
+    this.audio = '',
+    this.maturity = '',
+    this.year = 0,
+    this.rating = 0.0,
+    this.featured = false,
+    this.trendingRank = 999,
   });
 
-  factory SeriesModel.fromFirestore(DocumentSnapshot> doc) {
+  factory SeriesModel.fromFirestore(
+    DocumentSnapshot> doc,
+  ) {
     final data = doc.data() ?? {};
+    final rawGenres = data['genres'];
+    final genresList = rawGenres is List
+        ? rawGenres.map((e) => e.toString()).toList()
+        : <String>[];
+
     return SeriesModel(
       id: (data['id'] ?? doc.id).toString(),
       title: (data['title'] ?? '').toString(),
-      synopsis: (data['synopsis'] ?? '').toString(),
-      type: (data['type'] ?? 'anime').toString(),
+      synopsis: (data['synopsis'] ?? data['description'] ?? '').toString(),
+      posterUrl: (data['posterUrl'] ?? data['poster'] ?? '').toString(),
+      backdropUrl: (data['backdropUrl'] ?? data['backdrop'] ?? '').toString(),
+      genres: genresList,
+      type: (data['type'] ?? 'series').toString(),
       audio: (data['audio'] ?? '').toString(),
-      studio: (data['studio'] ?? '').toString(),
       maturity: (data['maturity'] ?? '').toString(),
-      year: (data['year'] is num) ? (data['year'] as num).toInt() : 0,
-      posterUrl: (data['posterUrl'] ?? '').toString(),
-      backdropUrl: (data['backdropUrl'] ?? '').toString(),
-      genres: (data['genres'] is List)
-          ? (data['genres'] as List).map((e) => e.toString()).toList()
-          : const [],
+      year: int.tryParse('${data['year'] ?? 0}') ?? 0,
+      rating: double.tryParse('${data['rating'] ?? 0}') ?? 0.0,
       featured: data['featured'] == true,
-      rating: (data['rating'] is num) ? (data['rating'] as num).toDouble() : 0.0,
-      ratingCount: (data['ratingCount'] is num) ? (data['ratingCount'] as num).toInt() : 0,
-      trendingRank: (data['trendingRank'] is num) ? (data['trendingRank'] as num).toInt() : 999,
+      trendingRank: int.tryParse('${data['trendingRank'] ?? 999}') ?? 999,
     );
   }
 }
@@ -62,42 +61,37 @@ class SeriesModel {
 class EpisodeModel {
   final String id;
   final String seriesId;
-  final String title;
-  final String synopsis;
   final int season;
   final int number;
-  final int duration;
-  final String streamType;
+  final String title;
   final String videoUrl;
   final String thumbnailUrl;
+  final int duration;
 
   const EpisodeModel({
     required this.id,
     required this.seriesId,
-    required this.title,
-    required this.synopsis,
-    required this.season,
-    required this.number,
-    required this.duration,
-    required this.streamType,
-    required this.videoUrl,
-    required this.thumbnailUrl,
+    this.season = 1,
+    this.number = 1,
+    this.title = '',
+    this.videoUrl = '',
+    this.thumbnailUrl = '',
+    this.duration = 0,
   });
 
-  factory EpisodeModel.fromFirestore(DocumentSnapshot> doc) {
+  factory EpisodeModel.fromFirestore(
+    DocumentSnapshot> doc,
+  ) {
     final data = doc.data() ?? {};
     return EpisodeModel(
       id: (data['id'] ?? doc.id).toString(),
       seriesId: (data['seriesId'] ?? '').toString(),
+      season: int.tryParse('${data['season'] ?? 1}') ?? 1,
+      number: int.tryParse('${data['number'] ?? data['episodeNumber'] ?? 1}') ?? 1,
       title: (data['title'] ?? '').toString(),
-      synopsis: (data['synopsis'] ?? '').toString(),
-      season: (data['season'] is num) ? (data['season'] as num).toInt() : 1,
-      number: (data['number'] is num) ? (data['number'] as num).toInt() : 1,
-      duration: (data['duration'] is num) ? (data['duration'] as num).toInt() : 0,
-      streamType: (data['streamType'] ?? '').toString(),
-      videoUrl: (data['videoUrl'] ?? '').toString(),
-      thumbnailUrl: (data['thumbnailUrl'] ?? '').toString(),
+      videoUrl: (data['videoUrl'] ?? data['url'] ?? '').toString(),
+      thumbnailUrl: (data['thumbnailUrl'] ?? data['thumbnail'] ?? '').toString(),
+      duration: int.tryParse('${data['duration'] ?? 0}') ?? 0,
     );
   }
 }
-
