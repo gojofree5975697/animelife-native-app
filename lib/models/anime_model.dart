@@ -31,10 +31,9 @@ class SeriesModel {
     this.trendingRank = 999,
   });
 
-  factory SeriesModel.fromFirestore(
-    DocumentSnapshot> doc,
-  ) {
-    final data = doc.data() ?? {};
+  factory SeriesModel.fromFirestore(DocumentSnapshot doc) {
+    final raw = doc.data();
+    final Map data = raw is Map ? raw : const {};
     final rawGenres = data['genres'];
     final genresList = rawGenres is List
         ? rawGenres.map((e) => e.toString()).toList()
@@ -79,10 +78,9 @@ class EpisodeModel {
     this.duration = 0,
   });
 
-  factory EpisodeModel.fromFirestore(
-    DocumentSnapshot> doc,
-  ) {
-    final data = doc.data() ?? {};
+  factory EpisodeModel.fromFirestore(DocumentSnapshot doc) {
+    final raw = doc.data();
+    final Map data = raw is Map ? raw : const {};
     return EpisodeModel(
       id: (data['id'] ?? doc.id).toString(),
       seriesId: (data['seriesId'] ?? '').toString(),
