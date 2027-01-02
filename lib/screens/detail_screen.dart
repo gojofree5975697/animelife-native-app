@@ -177,8 +177,7 @@ class _DetailScreenState extends State<DetailScreen> {
                   ),
                 );
               }
-
-              final seasons = allEpisodes.map((e) => e.season).toSet().toList()
+            final seasons = allEpisodes.map((e) => e.season).toSet().toList()
                 ..sort();
               if (!seasons.contains(_selectedSeason)) {
                 _selectedSeason = seasons.first;
