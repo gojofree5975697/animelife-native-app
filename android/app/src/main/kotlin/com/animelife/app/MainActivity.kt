@@ -26,7 +26,8 @@ class MainActivity : FlutterActivity() {
                         }
                         when (call.method) {
                             "openExternalPlayer" -> result.success(openExternalPlayer(rawUrl))
-                            "openDownload" -> result.success(openExternalPlayer(rawUrl, choose = false))
+                            "openDownload" -> result.success(openInBrowser(rawUrl, choose = false))
+                            
                             else -> result.success(openExternalPlayer(rawUrl, choose = true))
                         }
                     }
